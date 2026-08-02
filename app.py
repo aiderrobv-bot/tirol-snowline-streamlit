@@ -13,12 +13,56 @@ import geopandas as gpd
 import pandas as pd
 import streamlit as st
 import folium
+from branca.element import Template, MacroElement
 from streamlit_folium import st_folium
 
 st.set_page_config(page_title="Tirol Snow-Line Exposure", layout="wide")
 
 DATA_PATH = "tirol_snowline_results.parquet"
 MIN_DENSITY_AREA_KM2 = 1  # matches the notebook's MIN_AREA_KM2 filter
+
+METRIC_INFO = {
+    "pct_below_1800m": {
+        "heading": "Tirol Ski Resort Snow-Line Exposure",
+        "description": (
+            "123 official ski areas in Tirol, Austria. Snow-line exposure measures the "
+            "share of mapped piste terrain below the 1800m snow-reliability threshold "
+            "— use it to judge how likely a resort is to have reliable snow for your "
+            "travel month. Weather varies year to year, but as a rough guide: January "
+            "is snow-safe at any exposure level; February, look for under 50% exposure; "
+            "March, under 25%; December and April, stick to under 10% for the safest bet."
+        ),
+    },
+    "venue_density_per_km2": {
+        "heading": "Tirol Ski Resort On-Mountain Venue Density",
+        "description": (
+            "123 official ski areas in Tirol, Austria. Venue density counts restaurants "
+            "and bars within 100m of a mapped piste, normalized by resort area — higher "
+            "density means easier access to après-ski. Pair this with the snow-line "
+            "exposure view: a resort that's snow-safe for your travel month and has a "
+            "high venue density is a strong pick for a lively, low-risk ski trip."
+        ),
+    },
+}
+
+EXPOSURE_STOPS = [
+    (25, "#2b8a3e", "&lt; 25%"),
+    (50, "#94b447", "25&ndash;50%"),
+    (75, "#e8a33d", "50&ndash;75%"),
+    (90, "#e0602f", "75&ndash;90%"),
+    (float("inf"), "#a3161a", "90&ndash;100%"),
+]
+
+DENSITY_STOPS = [
+    (0.5, "#ffffcc", "0&ndash;0.5"),
+    (1.0, "#fed976", "0.5&ndash;1"),
+    (1.5, "#feb24c", "1&ndash;1.5"),
+    (2.0, "#fd8d3c", "1.5&ndash;2"),
+    (2.5, "#e31a1c", "2&ndash;2.5"),
+    (float("inf"), "#800026", "2.5+"),
+]
+
+NO_DATA_COLOR = "#3a4a58"
 
 
 @st.cache_data
@@ -117,51 +161,6 @@ col4.metric(
 # ---------------------------------------------------------------------
 # Map
 # ---------------------------------------------------------------------
-st.subheader("Map")
-
-
-EXPOSURE_STOPS = [
-    (25, "#2b8a3e", "< 25%"),
-    (50, "#94b447", "25\u201350%"),
-    (75, "#e8a33d", "50\u201375%"),
-    (90, "#e0602f", "75\u201390%"),
-    (float("inf"), "#a3161a", "90\u2013100%"),
-]
-
-DENSITY_STOPS = [
-    (0.5, "#ffffcc", "0\u20130.5"),
-    (1.0, "#fed976", "0.5\u20131"),
-    (1.5, "#feb24c", "1\u20131.5"),
-    (2.0, "#fd8d3c", "1.5\u20132"),
-    (2.5, "#e31a1c", "2\u20132.5"),
-    (float("inf"), "#800026", "2.5+"),
-]
-
-NO_DATA_COLOR = "#3a4a58"
-
-METRIC_INFO = {
-    "pct_below_1800m": {
-        "heading": "Tirol Ski Resort Snow-Line Exposure",
-        "description": (
-            "123 official ski areas in Tirol, Austria. Snow-line exposure measures the "
-            "share of mapped piste terrain below the 1800m snow-reliability threshold "
-            "— use it to judge how likely a resort is to have reliable snow for your "
-            "travel month. Weather varies year to year, but as a rough guide: January "
-            "is snow-safe at any exposure level; February, look for under 50% exposure; "
-            "March, under 25%; December and April, stick to under 10% for the safest bet."
-        ),
-    },
-    "venue_density_per_km2": {
-        "heading": "Tirol Ski Resort On-Mountain Venue Density",
-        "description": (
-            "123 official ski areas in Tirol, Austria. Venue density counts restaurants "
-            "and bars within 100m of a mapped piste, normalized by resort area — higher "
-            "density means easier access to après-ski. Pair this with the snow-line "
-            "exposure view: a resort that's snow-safe for your travel month and has a "
-            "high venue density is a strong pick for a lively, low-risk ski trip."
-        ),
-    },
-}
 
 
 def get_color(row, metric):
@@ -181,49 +180,56 @@ def get_color(row, metric):
                 return color
 
 
-def build_legend_html(metric):
+def add_map_overlays(fmap, metric):
+    """Add the legend as an overlay inside the map (bottom-left, clear of zoom controls)."""
     stops = EXPOSURE_STOPS if metric == "pct_below_1800m" else DENSITY_STOPS
-    title = "Snow-line exposure" if metric == "pct_below_1800m" else "Venue density (per km\u00b2)"
+    legend_title = "Snow-line exposure" if metric == "pct_below_1800m" else "Venue density (per km&sup2;)"
     no_data_note = (
-        "9 resorts have no piste data"
+        "9 resorts have no mapped piste data."
         if metric == "pct_below_1800m"
-        else "Resorts under 1 km\u00b2 excluded"
+        else "Resorts under 1 km&sup2; are excluded (density is unstable on near-zero-area polygons)."
     )
 
-    rows = "".join(
-        f'<div style="display:flex;align-items:center;gap:6px;font-size:12px;'
-        f'color:#cdd8e2;margin-bottom:3px;">'
-        f'<span style="width:13px;height:13px;border-radius:3px;background:{color};'
-        f'flex-shrink:0;"></span>{label}</div>'
+    legend_rows = "".join(
+        f'<div style="display:flex;align-items:center;gap:7px;font-size:12px;'
+        f'color:#cdd8e2;margin-bottom:4px;">'
+        f'<span style="width:14px;height:14px;border-radius:3px;background:{color};'
+        f'flex-shrink:0;display:inline-block;"></span>{label}</div>'
         for _, color, label in stops
     )
-    rows += (
-        f'<div style="display:flex;align-items:center;gap:6px;font-size:12px;'
+    legend_rows += (
+        f'<div style="display:flex;align-items:center;gap:7px;font-size:12px;'
         f'color:#cdd8e2;margin-top:2px;">'
-        f'<span style="width:13px;height:13px;border-radius:3px;background:{NO_DATA_COLOR};'
-        f'flex-shrink:0;"></span>No data</div>'
+        f'<span style="width:14px;height:14px;border-radius:3px;background:{NO_DATA_COLOR};'
+        f'flex-shrink:0;display:inline-block;"></span>No data</div>'
     )
 
-    return f"""
-    <div style="
-        position: fixed;
-        bottom: 30px; left: 30px;
-        z-index: 9999;
-        background: #182634;
-        border: 1px solid #2a3d4f;
-        border-radius: 8px;
-        padding: 10px 12px;
-        box-shadow: 0 4px 18px rgba(0,0,0,0.35);
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    ">
-        <div style="font-size:12px;font-weight:600;color:#e7edf3;margin-bottom:6px;">{title}</div>
-        {rows}
-        <div style="font-size:10.5px;color:#93a6b8;margin-top:6px;padding-top:6px;
-                    border-top:1px solid #2a3d4f;max-width:170px;line-height:1.3;">
-            {no_data_note}
-        </div>
+    panel_css = (
+        "background:#182634;border:1px solid #2a3d4f;border-radius:8px;"
+        "box-shadow:0 4px 18px rgba(0,0,0,0.35);"
+        "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;"
+        "z-index:9999;position:absolute;"
+    )
+
+    template = f"""
+    {{% macro html(this, kwargs) %}}
+    <div style="{panel_css} bottom:22px; left:14px; padding:12px 14px; min-width:170px;">
+      <div style="font-size:12.5px;font-weight:600;color:#e7edf3;margin-bottom:8px;">
+        {legend_title}
+      </div>
+      {legend_rows}
+      <div style="font-size:11px;color:#93a6b8;margin-top:8px;padding-top:8px;
+                  border-top:1px solid #2a3d4f;max-width:190px;line-height:1.35;">
+        {no_data_note}
+      </div>
     </div>
+    {{% endmacro %}}
     """
+
+    overlay = MacroElement()
+    overlay._template = Template(template)
+    fmap.get_root().add_child(overlay)
+    return fmap
 
 
 m = folium.Map(location=[47.2, 11.6], zoom_start=8, tiles="cartodbpositron")
@@ -257,9 +263,9 @@ for _, row in filtered.iterrows():
         popup=folium.Popup(popup_html, max_width=250),
     ).add_to(m)
 
-m.get_root().html.add_child(folium.Element(build_legend_html(metric)))
+add_map_overlays(m, metric)
 
-st_folium(m, width=None, height=560, returned_objects=[])
+st_folium(m, use_container_width=True, height=620, returned_objects=[])
 
 # ---------------------------------------------------------------------
 # Data table
