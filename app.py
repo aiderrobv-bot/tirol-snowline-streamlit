@@ -95,16 +95,8 @@ if not include_no_data:
 # ---------------------------------------------------------------------
 # Header + summary metrics
 # ---------------------------------------------------------------------
-st.title("Tirol Ski Resort Snow-Line Exposure & Venue Density")
-st.caption(
-    "123 official Tirol ski areas. Snow-line exposure measures the share of mapped "
-    "piste terrain below the 1800m snow-reliability threshold — use it to judge how "
-    "likely a resort is to have reliable snow for your travel month. Weather varies "
-    "year to year, but as a rough guide: January is snow-safe at any exposure level; "
-    "February, look for under 50% exposure; March, under 25%; December and April, "
-    "stick to under 10% for the safest bet. Pair this with venue density (restaurants/"
-    "bars within 100m of a mapped piste, per km²) if easy access to après-ski matters too."
-)
+st.title(METRIC_INFO[metric]["heading"])
+st.caption(METRIC_INFO[metric]["description"])
 
 col1, col2, col3, col4 = st.columns(4)
 col1.metric("Resorts shown", len(filtered))
@@ -128,35 +120,110 @@ col4.metric(
 st.subheader("Map")
 
 
+EXPOSURE_STOPS = [
+    (25, "#2b8a3e", "< 25%"),
+    (50, "#94b447", "25\u201350%"),
+    (75, "#e8a33d", "50\u201375%"),
+    (90, "#e0602f", "75\u201390%"),
+    (float("inf"), "#a3161a", "90\u2013100%"),
+]
+
+DENSITY_STOPS = [
+    (0.5, "#ffffcc", "0\u20130.5"),
+    (1.0, "#fed976", "0.5\u20131"),
+    (1.5, "#feb24c", "1\u20131.5"),
+    (2.0, "#fd8d3c", "1.5\u20132"),
+    (2.5, "#e31a1c", "2\u20132.5"),
+    (float("inf"), "#800026", "2.5+"),
+]
+
+NO_DATA_COLOR = "#3a4a58"
+
+METRIC_INFO = {
+    "pct_below_1800m": {
+        "heading": "Tirol Ski Resort Snow-Line Exposure",
+        "description": (
+            "123 official ski areas in Tirol, Austria. Snow-line exposure measures the "
+            "share of mapped piste terrain below the 1800m snow-reliability threshold "
+            "— use it to judge how likely a resort is to have reliable snow for your "
+            "travel month. Weather varies year to year, but as a rough guide: January "
+            "is snow-safe at any exposure level; February, look for under 50% exposure; "
+            "March, under 25%; December and April, stick to under 10% for the safest bet."
+        ),
+    },
+    "venue_density_per_km2": {
+        "heading": "Tirol Ski Resort On-Mountain Venue Density",
+        "description": (
+            "123 official ski areas in Tirol, Austria. Venue density counts restaurants "
+            "and bars within 100m of a mapped piste, normalized by resort area — higher "
+            "density means easier access to après-ski. Pair this with the snow-line "
+            "exposure view: a resort that's snow-safe for your travel month and has a "
+            "high venue density is a strong pick for a lively, low-risk ski trip."
+        ),
+    },
+}
+
+
 def get_color(row, metric):
     if metric == "pct_below_1800m":
         v = row["pct_below_1800m"]
         if pd.isna(v):
-            return "#3a4a58"
-        if v < 25:
-            return "#2b8a3e"
-        if v < 50:
-            return "#94b447"
-        if v < 75:
-            return "#e8a33d"
-        if v < 90:
-            return "#e0602f"
-        return "#a3161a"
+            return NO_DATA_COLOR
+        for threshold, color, _ in EXPOSURE_STOPS:
+            if v < threshold:
+                return color
     else:
         if row["area_km2"] < MIN_DENSITY_AREA_KM2 or pd.isna(row["venue_density_per_km2"]):
-            return "#3a4a58"
+            return NO_DATA_COLOR
         v = row["venue_density_per_km2"]
-        if v < 0.5:
-            return "#ffffcc"
-        if v < 1.0:
-            return "#fed976"
-        if v < 1.5:
-            return "#feb24c"
-        if v < 2.0:
-            return "#fd8d3c"
-        if v < 2.5:
-            return "#e31a1c"
-        return "#800026"
+        for threshold, color, _ in DENSITY_STOPS:
+            if v < threshold:
+                return color
+
+
+def build_legend_html(metric):
+    stops = EXPOSURE_STOPS if metric == "pct_below_1800m" else DENSITY_STOPS
+    title = "Snow-line exposure" if metric == "pct_below_1800m" else "Venue density (per km\u00b2)"
+    no_data_note = (
+        "9 resorts have no piste data"
+        if metric == "pct_below_1800m"
+        else "Resorts under 1 km\u00b2 excluded"
+    )
+
+    rows = "".join(
+        f'<div style="display:flex;align-items:center;gap:6px;font-size:12px;'
+        f'color:#cdd8e2;margin-bottom:3px;">'
+        f'<span style="width:13px;height:13px;border-radius:3px;background:{color};'
+        f'flex-shrink:0;"></span>{label}</div>'
+        for _, color, label in stops
+    )
+    rows += (
+        f'<div style="display:flex;align-items:center;gap:6px;font-size:12px;'
+        f'color:#cdd8e2;margin-top:2px;">'
+        f'<span style="width:13px;height:13px;border-radius:3px;background:{NO_DATA_COLOR};'
+        f'flex-shrink:0;"></span>No data</div>'
+    )
+
+    return f"""
+    <div style="
+        position: fixed;
+        bottom: 30px; left: 30px;
+        z-index: 9999;
+        background: #182634;
+        border: 1px solid #2a3d4f;
+        border-radius: 8px;
+        padding: 10px 12px;
+        box-shadow: 0 4px 18px rgba(0,0,0,0.35);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    ">
+        <div style="font-size:12px;font-weight:600;color:#e7edf3;margin-bottom:6px;">{title}</div>
+        {rows}
+        <div style="font-size:10.5px;color:#93a6b8;margin-top:6px;padding-top:6px;
+                    border-top:1px solid #2a3d4f;max-width:170px;line-height:1.3;">
+            {no_data_note}
+        </div>
+    </div>
+    """
 
 
 m = folium.Map(location=[47.2, 11.6], zoom_start=8, tiles="cartodbpositron")
@@ -189,6 +256,8 @@ for _, row in filtered.iterrows():
         tooltip=row["name"],
         popup=folium.Popup(popup_html, max_width=250),
     ).add_to(m)
+
+m.get_root().html.add_child(folium.Element(build_legend_html(metric)))
 
 st_folium(m, width=None, height=560, returned_objects=[])
 
