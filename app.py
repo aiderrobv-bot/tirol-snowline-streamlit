@@ -1,0 +1,212 @@
+"""
+Tirol Ski Resort Snow-Line Exposure & Venue Density -- Streamlit companion app.
+
+Same underlying data as the MapLibre web map (tirol_snowline_results.parquet),
+built as an internal/exploratory view with filters and a data table -- the
+MapLibre map is the public-facing product, this is for slicing the data.
+
+Run with:
+    streamlit run app.py
+"""
+
+import geopandas as gpd
+import pandas as pd
+import streamlit as st
+import folium
+from streamlit_folium import st_folium
+
+st.set_page_config(page_title="Tirol Snow-Line Exposure", layout="wide")
+
+DATA_PATH = "tirol_snowline_results.parquet"
+MIN_DENSITY_AREA_KM2 = 1  # matches the notebook's MIN_AREA_KM2 filter
+
+
+@st.cache_data
+def load_data():
+    gdf = gpd.read_parquet(DATA_PATH)
+    gdf = gdf.rename(columns={"NAME": "name"})
+    return gdf
+
+
+data = load_data()
+
+# ---------------------------------------------------------------------
+# Sidebar filters
+# ---------------------------------------------------------------------
+st.sidebar.title("Filters")
+
+metric = st.sidebar.radio(
+    "Choropleth metric",
+    options=["pct_below_1800m", "venue_density_per_km2"],
+    format_func=lambda v: "Snow-line exposure (%)" if v == "pct_below_1800m" else "Venue density (per km²)",
+)
+
+has_exposure_data = data["pct_below_1800m"].notna()
+has_density_data = data["area_km2"] >= MIN_DENSITY_AREA_KM2
+
+include_no_data = st.sidebar.checkbox(
+    "Include resorts with no data for this metric (shown greyed out on the map)",
+    value=True,
+)
+
+min_piste_km = st.sidebar.slider(
+    "Minimum total piste length (km)",
+    min_value=0.0,
+    max_value=float(data["total_km"].max(skipna=True) or 0),
+    value=0.0,
+    step=1.0,
+)
+
+min_area_km2 = st.sidebar.slider(
+    "Minimum resort area (km²)",
+    min_value=0.0,
+    max_value=float(data["area_km2"].max()),
+    value=0.0,
+    step=0.5,
+)
+
+exposure_range = st.sidebar.slider(
+    "Snow-line exposure range (%)",
+    min_value=1,
+    max_value=100,
+    value=(1, 100),
+    step=1,
+    help="Filters resorts by % of piste below the 1800m snow-reliability threshold. "
+         "Resorts with no exposure data are unaffected by this filter and follow the "
+         "'include no data' checkbox above instead.",
+)
+
+# Apply filters
+filtered = data[
+    (data["total_km"].fillna(0) >= min_piste_km) & (data["area_km2"] >= min_area_km2)
+].copy()
+
+# Exposure range only applies to rows that actually have exposure data --
+# no-data rows are governed separately by the include_no_data checkbox below.
+exposure_in_range = filtered["pct_below_1800m"].between(exposure_range[0], exposure_range[1])
+filtered = filtered[exposure_in_range | filtered["pct_below_1800m"].isna()]
+
+if not include_no_data:
+    if metric == "pct_below_1800m":
+        filtered = filtered[has_exposure_data]
+    else:
+        filtered = filtered[has_density_data]
+
+# ---------------------------------------------------------------------
+# Header + summary metrics
+# ---------------------------------------------------------------------
+st.title("Tirol Ski Resort Snow-Line Exposure & Venue Density")
+st.caption(
+    "123 official Tirol ski areas. Snow-line exposure measures the share of mapped "
+    "piste terrain below the 1800m snow-reliability threshold — use it to judge how "
+    "likely a resort is to have reliable snow for your travel month. Weather varies "
+    "year to year, but as a rough guide: January is snow-safe at any exposure level; "
+    "February, look for under 50% exposure; March, under 25%; December and April, "
+    "stick to under 10% for the safest bet. Pair this with venue density (restaurants/"
+    "bars within 100m of a mapped piste, per km²) if easy access to après-ski matters too."
+)
+
+col1, col2, col3, col4 = st.columns(4)
+col1.metric("Resorts shown", len(filtered))
+col2.metric(
+    "Mean exposure",
+    f"{filtered['pct_below_1800m'].mean():.1f}%" if filtered["pct_below_1800m"].notna().any() else "—",
+)
+col3.metric(
+    "Max exposure",
+    f"{filtered['pct_below_1800m'].max():.1f}%" if filtered["pct_below_1800m"].notna().any() else "—",
+)
+density_subset = filtered[filtered["area_km2"] >= MIN_DENSITY_AREA_KM2]
+col4.metric(
+    "Mean venue density",
+    f"{density_subset['venue_density_per_km2'].mean():.2f}/km²" if len(density_subset) else "—",
+)
+
+# ---------------------------------------------------------------------
+# Map
+# ---------------------------------------------------------------------
+st.subheader("Map")
+
+
+def get_color(row, metric):
+    if metric == "pct_below_1800m":
+        v = row["pct_below_1800m"]
+        if pd.isna(v):
+            return "#3a4a58"
+        if v < 25:
+            return "#2b8a3e"
+        if v < 50:
+            return "#94b447"
+        if v < 75:
+            return "#e8a33d"
+        if v < 90:
+            return "#e0602f"
+        return "#a3161a"
+    else:
+        if row["area_km2"] < MIN_DENSITY_AREA_KM2 or pd.isna(row["venue_density_per_km2"]):
+            return "#3a4a58"
+        v = row["venue_density_per_km2"]
+        if v < 0.5:
+            return "#ffffcc"
+        if v < 1.0:
+            return "#fed976"
+        if v < 1.5:
+            return "#feb24c"
+        if v < 2.0:
+            return "#fd8d3c"
+        if v < 2.5:
+            return "#e31a1c"
+        return "#800026"
+
+
+m = folium.Map(location=[47.2, 11.6], zoom_start=8, tiles="cartodbpositron")
+
+for _, row in filtered.iterrows():
+    if row.geometry is None or row.geometry.is_empty:
+        continue
+    color = get_color(row, metric)
+    exposure_txt = f"{row['pct_below_1800m']:.1f}%" if pd.notna(row["pct_below_1800m"]) else "no data"
+    density_txt = (
+        f"{row['venue_density_per_km2']:.2f}/km²"
+        if row["area_km2"] >= MIN_DENSITY_AREA_KM2 and pd.notna(row["venue_density_per_km2"])
+        else "no data"
+    )
+    popup_html = (
+        f"<b>{row['name']}</b><br>"
+        f"Area: {row['area_km2']:.2f} km²<br>"
+        f"Snow-line exposure: {exposure_txt}<br>"
+        f"Venue density: {density_txt}<br>"
+        f"Total piste: {row['total_km'] if pd.notna(row['total_km']) else '—'} km"
+    )
+    folium.GeoJson(
+        row.geometry,
+        style_function=lambda feat, color=color: {
+            "fillColor": color,
+            "color": "#0f1720",
+            "weight": 0.6,
+            "fillOpacity": 0.75,
+        },
+        tooltip=row["name"],
+        popup=folium.Popup(popup_html, max_width=250),
+    ).add_to(m)
+
+st_folium(m, width=None, height=560, returned_objects=[])
+
+# ---------------------------------------------------------------------
+# Data table
+# ---------------------------------------------------------------------
+st.subheader("Data table")
+
+display_cols = [
+    "name", "area_km2", "total_km", "below_1800m_km", "above_1800m_km",
+    "pct_below_1800m", "venue_density_per_km2",
+]
+sort_col = "pct_below_1800m" if metric == "pct_below_1800m" else "venue_density_per_km2"
+
+table = filtered[display_cols].sort_values(sort_col, ascending=False, na_position="last")
+st.dataframe(table, use_container_width=True, hide_index=True)
+
+st.caption(
+    "Data: Land Tirol official ski area boundaries, OpenStreetMap piste geometry, "
+    "Land Tirol digital terrain model (WCS), Overture Places (on-mountain venues)."
+)
